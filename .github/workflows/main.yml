@@ -1,0 +1,170 @@
+name: Android GKI 6.6 DroidSpace
+
+on:
+  workflow_dispatch:
+
+env:
+  BRANCH: common-android15-6.6
+  BAZELISK_VERSION: v1.25.0
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y \
+            git repo curl wget unzip zip rsync \
+            python3 python3-pip \
+            flex bison bc \
+            build-essential \
+            libelf-dev \
+            libssl-dev \
+            dwarves \
+            ccache \
+            lz4 \
+            zstd
+
+      - name: Setup Repo
+        run: |
+          mkdir -p ~/bin
+          curl https://storage.googleapis.com/git-repo-downloads/repo > ~/bin/repo
+          chmod +x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Sync Android Kernel
+        run: |
+          mkdir android-kernel
+          cd android-kernel
+
+          repo init \
+            -u https://android.googlesource.com/kernel/manifest \
+            -b $BRANCH
+
+          repo sync -c -j$(nproc) --force-sync
+
+      - name: Apply DroidSpace Patches
+        run: |
+          cd android-kernel/common
+
+          for p in $GITHUB_WORKSPACE/patches/*.patch
+          do
+            git apply "$p"
+          done
+
+      - name: Enable Build Cache
+        run: |
+          echo "CCACHE_DIR=$HOME/.ccache" >> $GITHUB_ENV
+          ccache -M 20G
+
+      - name: Cache Bazel
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/bazel
+            ~/.cache/bazelisk
+            ~/.ccache
+          key: bazel-${{ github.run_id }}
+          restore-keys: |
+            bazel-
+
+      - name: Install Bazelisk
+        run: |
+          wget \
+          https://github.com/bazelbuild/bazelisk/releases/download/${BAZELISK_VERSION}/bazelisk-linux-amd64
+
+          chmod +x bazelisk-linux-amd64
+
+          sudo mv bazelisk-linux-amd64 /usr/local/bin/bazel
+
+      - name: Generate DroidSpace Fragment
+        run: |
+          cat > android-kernel/common/droidspace.fragment << 'EOF'
+          CONFIG_SYSVIPC=y
+          CONFIG_SYSVIPC_SYSCTL=y
+
+          CONFIG_NAMESPACES=y
+          CONFIG_UTS_NS=y
+          CONFIG_NET_NS=y
+          CONFIG_PID_NS=y
+          CONFIG_USER_NS=y
+          CONFIG_IPC_NS=y
+
+          CONFIG_CGROUPS=y
+          CONFIG_MEMCG=y
+          CONFIG_CGROUP_PIDS=y
+          CONFIG_CGROUP_DEVICE=y
+          CONFIG_CGROUP_FREEZER=y
+          CONFIG_CGROUP_CPUACCT=y
+
+          CONFIG_POSIX_MQUEUE=y
+
+          CONFIG_VETH=y
+          CONFIG_BRIDGE=y
+          CONFIG_MACVLAN=y
+
+          CONFIG_OVERLAY_FS=y
+
+          CONFIG_BPF=y
+          CONFIG_BPF_SYSCALL=y
+          CONFIG_BPF_JIT=y
+
+          CONFIG_SECCOMP=y
+          CONFIG_SECCOMP_FILTER=y
+
+          CONFIG_ANDROID_BINDER_IPC=y
+          CONFIG_ANDROID_BINDERFS=y
+
+          CONFIG_KEYS=y
+          CONFIG_MEMFD_CREATE=y
+          CONFIG_FHANDLE=y
+
+          CONFIG_BINFMT_MISC=y
+          EOF
+
+      - name: Build GKI Distribution
+        run: |
+          cd android-kernel
+
+          tools/bazel run \
+            --config=fast \
+            //common:kernel_aarch64_dist
+
+      - name: ABI Validation
+        run: |
+          cd android-kernel
+
+          tools/bazel run \
+            --config=fast \
+            //common:kernel_aarch64_abi_dist
+
+      - name: Collect Output
+        run: |
+          mkdir release
+
+          find android-kernel -type f \
+            \( -name "Image" \
+            -o -name "Image.gz" \
+            -o -name "*.ko" \
+            -o -name "*.dtb" \
+            -o -name "*.img" \) \
+            -exec cp {} release/ \;
+
+      - name: Upload Build
+        uses: actions/upload-artifact@v4
+        with:
+          name: GKI-6.6-DroidSpace
+          path: release
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: GKI-${{ github.run_number }}
+          files: release/*
+          
