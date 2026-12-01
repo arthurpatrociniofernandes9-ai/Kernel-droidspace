@@ -1,54 +1,46 @@
-name: Android15-GKI-6.6-KVM-nVHE
+name: Android15-GKI-6.6-KVM-nVHE-Kleaf
 
 on:
   workflow_dispatch:
 
 jobs:
-  kernel:
+  build:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Install Packages
+      - name: Install Dependencies
         run: |
-          sudo apt update
+          sudo apt-get update
 
-          sudo apt install -y \
-          bc \
-          bison \
-          build-essential \
-          ccache \
-          curl \
-          flex \
-          gcc \
-          git \
-          kmod \
-          libelf-dev \
-          libssl-dev \
-          lld \
-          llvm \
-          clang \
-          lz4 \
-          pahole \
-          python3 \
-          python3-pip \
-          rsync \
-          unzip \
-          wget \
-          zip \
-          cpio \
-          dwarves
+          sudo apt-get install -y \
+            git \
+            curl \
+            wget \
+            unzip \
+            zip \
+            bc \
+            bison \
+            flex \
+            rsync \
+            python3 \
+            python3-pip \
+            build-essential \
+            libssl-dev \
+            libelf-dev \
+            ccache
 
-      - name: Install Repo Tool
+      - name: Install Repo
         run: |
-          mkdir -p ~/bin
+          mkdir -p "$HOME/bin"
 
           curl -L \
-          https://storage.googleapis.com/git-repo-downloads/repo \
-          -o ~/bin/repo
+            https://storage.googleapis.com/git-repo-downloads/repo \
+            -o "$HOME/bin/repo"
 
-          chmod a+x ~/bin/repo
+          chmod +x "$HOME/bin/repo"
 
           echo "$HOME/bin" >> $GITHUB_PATH
 
@@ -58,99 +50,72 @@ jobs:
           cd android-kernel
 
           repo init \
-          -u https://android.googlesource.com/kernel/manifest \
-          -b common-android15-6.6
+            -u https://android.googlesource.com/kernel/manifest \
+            -b common-android15-6.6
 
       - name: Repo Sync
         run: |
           cd android-kernel
 
           repo sync \
-          -c \
-          --force-sync \
-          --no-tags \
-          --no-clone-bundle \
-          -j$(nproc)
+            --force-sync \
+            --no-clone-bundle \
+            --no-tags \
+            -j$(nproc)
 
-      - name: Create KVM nVHE Fragment
+      - name: Detect Kleaf Tree
         run: |
           cd android-kernel
 
-          cat > kvm_nvhe.fragment << 'EOF'
+          find . -name BUILD.bazel | head -20
+
+      - name: Add KVM nVHE Fragment
+        run: |
+          cd android-kernel/common
+
+          cat >> arch/arm64/configs/gki_defconfig <<'EOF'
+
           CONFIG_VIRTUALIZATION=y
           CONFIG_KVM=y
           CONFIG_KVM_ARM_HOST=y
-          CONFIG_KVM_ARM_PMU=y
           CONFIG_KVM_ARM_VGIC_V3=y
-          CONFIG_KVM_GENERIC_DIRTYLOG_READ_PROTECT=y
-          CONFIG_KVM_MMIO=y
+          CONFIG_KVM_ARM_PMU=y
           CONFIG_ARM64_VHE=n
+
           CONFIG_CMDLINE="androidboot.selinux=permissive kvm-arm.mode=nvhe"
           CONFIG_CMDLINE_FORCE=y
+
           EOF
 
-      - name: Apply Fragment
-        run: |
-          cd android-kernel/common
-
-          make ARCH=arm64 gki_defconfig
-
-          scripts/kconfig/merge_config.sh \
-          .config \
-          ../kvm_nvhe.fragment
-
-          make ARCH=arm64 olddefconfig
-
-      - name: Verify Config
-        run: |
-          cd android-kernel/common
-
-          grep KVM .config || true
-          grep VHE .config || true
-          grep CMDLINE .config || true
-
-      - name: Build Android15 GKI
+      - name: Build Kernel With Kleaf
         run: |
           cd android-kernel
 
-          export BUILD_CONFIG=common/build.config.gki.aarch64
+          bazel build \
+            --config=fast \
+            //common:kernel_aarch64_dist
 
-          build/build.sh
-
-      - name: Prepare Artifacts
+      - name: Locate Artifacts
         run: |
-          mkdir output
+          mkdir -p artifacts
 
-          find android-kernel/out \
-          -type f \
-          -name "Image*" \
-          -exec cp {} output/ \;
+          find bazel-bin -type f \
+            \( -name "Image" \
+            -o -name "Image.gz" \
+            -o -name "*.ko" \
+            -o -name "*.dtb" \
+            -o -name "*.img" \) \
+            -exec cp {} artifacts/ \; || true
 
-          find android-kernel/out \
-          -type f \
-          -name "*.ko" \
-          -exec cp {} output/ \; || true
-
-          find android-kernel/out \
-          -type f \
-          -name "*.dtb" \
-          -exec cp {} output/ \; || true
-
-      - name: Create ZIP
+      - name: Create Package
         run: |
-          cd output
+          cd artifacts
 
           zip -r Android15-GKI-6.6-KVM-nVHE.zip .
 
-      - name: Upload ZIP
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Android15-GKI-6.6-KVM-nVHE
-          path: output/Android15-GKI-6.6-KVM-nVHE.zip
-
-      - name: Upload Raw Files
-        uses: actions/upload-artifact@v4
-        with:
-          name: Raw-Kernel-Files
-          path: output/
+          path: artifacts/
           
