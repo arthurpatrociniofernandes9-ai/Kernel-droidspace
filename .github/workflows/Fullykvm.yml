@@ -1,0 +1,182 @@
+name: Android15-GKI6.6-KVM-nVHE
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    env:
+      REPO_URL: https://android.googlesource.com/kernel/manifest
+      REPO_BRANCH: common-android15-6.6
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+
+          sudo apt-get install -y \
+            git \
+            curl \
+            wget \
+            unzip \
+            zip \
+            rsync \
+            bc \
+            bison \
+            flex \
+            cpio \
+            pahole \
+            dwarves \
+            python3 \
+            python3-pip \
+            build-essential \
+            libssl-dev \
+            libelf-dev \
+            lz4 \
+            xz-utils
+
+      - name: Install Repo
+        run: |
+          mkdir -p ${HOME}/bin
+
+          curl -fsSL \
+            https://storage.googleapis.com/git-repo-downloads/repo \
+            -o ${HOME}/bin/repo
+
+          chmod +x ${HOME}/bin/repo
+
+          echo "${HOME}/bin" >> ${GITHUB_PATH}
+
+      - name: Install Bazelisk
+        run: |
+          wget -q \
+            https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 \
+            -O bazel
+
+          chmod +x bazel
+
+          sudo mv bazel /usr/local/bin/bazel
+
+          bazel version
+
+      - name: Repo Init
+        run: |
+          mkdir android-kernel
+          cd android-kernel
+
+          repo init \
+            -u ${REPO_URL} \
+            -b ${REPO_BRANCH}
+
+      - name: Repo Sync
+        run: |
+          cd android-kernel
+
+          repo sync \
+            --force-sync \
+            --no-clone-bundle \
+            --no-tags \
+            -j$(nproc)
+
+      - name: Check Kleaf Targets
+        run: |
+          cd android-kernel
+
+          bazel query //common:* | grep kernel || true
+
+      - name: Create KVM Fragment
+        run: |
+          cd android-kernel
+
+          mkdir -p common/kernel_configs
+
+          cat > common/kernel_configs/kvm_nvhe.fragment <<'EOF'
+          CONFIG_VIRTUALIZATION=y
+          CONFIG_KVM=y
+          CONFIG_KVM_ARM_HOST=y
+          CONFIG_KVM_ARM_PMU=y
+          CONFIG_KVM_ARM_VGIC_V3=y
+          CONFIG_KVM_MMIO=y
+          CONFIG_KVM_GENERIC_DIRTYLOG_READ_PROTECT=y
+          CONFIG_ARM64_VHE=n
+          CONFIG_VSOCKETS=y
+          CONFIG_VHOST=y
+          CONFIG_VHOST_NET=y
+          CONFIG_VHOST_VSOCK=y
+          CONFIG_TUN=y
+          CONFIG_VETH=y
+          CONFIG_BRIDGE=y
+          CONFIG_MACVLAN=y
+          CONFIG_IOMMU_SUPPORT=y
+          CONFIG_NAMESPACES=y
+          CONFIG_CGROUPS=y
+          CONFIG_CMDLINE="androidboot.selinux=permissive kvm-arm.mode=nvhe"
+          CONFIG_CMDLINE_FORCE=y
+          EOF
+
+      - name: Patch Defconfig
+        run: |
+          cd android-kernel/common
+
+          cat ../common/kernel_configs/kvm_nvhe.fragment \
+            >> arch/arm64/configs/gki_defconfig
+
+      - name: Build Kernel
+        run: |
+          cd android-kernel
+
+          bazel build \
+            --config=fast \
+            //common:kernel_dist
+
+      - name: Create Artifact Directory
+        run: |
+          mkdir -p artifacts
+
+      - name: Collect Images
+        run: |
+          find android-kernel/bazel-bin \
+            -type f \
+            \( \
+            -name "Image" \
+            -o -name "Image.gz" \
+            -o -name "Image.lz4" \
+            -o -name "*.ko" \
+            -o -name "*.img" \
+            -o -name "*.dtb" \
+            -o -name "*.tar.gz" \
+            \) \
+            -exec cp {} artifacts/ \; || true
+
+      - name: Generate File List
+        run: |
+          ls -lah artifacts || true
+
+      - name: Package Output
+        run: |
+          cd artifacts
+
+          zip -r \
+            Android15-GKI6.6-KVM-nVHE.zip \
+            .
+
+      - name: Upload ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android15-GKI6.6-KVM-nVHE
+          path: artifacts/Android15-GKI6.6-KVM-nVHE.zip
+
+      - name: Upload Raw Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android15-GKI6.6-Raw
+          path: artifacts/
+          
