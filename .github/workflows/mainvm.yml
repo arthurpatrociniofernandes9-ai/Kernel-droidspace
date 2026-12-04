@@ -1,0 +1,153 @@
+name: Android15-GKI-Microdroid
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo apt clean
+
+      - name: Install Dependencies
+        run: |
+          sudo apt update
+
+          sudo apt install -y \
+            bc \
+            bison \
+            build-essential \
+            ccache \
+            curl \
+            flex \
+            git \
+            kmod \
+            libelf-dev \
+            libssl-dev \
+            pahole \
+            python3 \
+            rsync \
+            unzip \
+            wget \
+            zip
+
+      - name: Install Repo
+        run: |
+          mkdir -p ~/bin
+          curl https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
+          chmod +x ~/bin/repo
+          echo "$HOME/bin" >> $GITHUB_PATH
+
+      - name: Sync Android 15 Kernel
+        run: |
+          mkdir kernel
+          cd kernel
+
+          repo init \
+            -u https://android.googlesource.com/kernel/manifest \
+            -b common-android15-6.6
+
+          repo sync -c \
+            --force-sync \
+            --no-clone-bundle \
+            --no-tags \
+            -j$(nproc)
+
+      - name: Clone Clang Prebuilt
+        run: |
+          git clone --depth=1 \
+          https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
+          clang
+
+      - name: Configure Clang
+        run: |
+          CLANG=$(find clang -maxdepth 1 -type d -name "clang-r*" | sort -V | tail -n1)
+
+          echo "$PWD/$CLANG/bin" >> $GITHUB_PATH
+
+          clang --version
+
+      - name: Generate GKI Defconfig
+        run: |
+          cd kernel
+
+          make \
+            O=out \
+            ARCH=arm64 \
+            gki_defconfig
+
+      - name: Enable Microdroid Features
+        run: |
+          cd kernel
+
+          CONFIG=out/.config
+
+          scripts/config --file $CONFIG \
+            -e KVM \
+            -e KVM_ARM64 \
+            -e VSOCKETS \
+            -e VIRTIO \
+            -e VIRTIO_BLK \
+            -e VIRTIO_NET \
+            -e VIRTIO_CONSOLE \
+            -e VIRTIO_VSOCKETS \
+            -e VHOST_VSOCK \
+            -e OVERLAY_FS \
+            -e MEMCG \
+            -e CGROUPS \
+            -e CGROUP_BPF \
+            -e CGROUP_FREEZER \
+            -e NAMESPACES \
+            -e USER_NS \
+            -e PID_NS \
+            -e NET_NS \
+            -e IPC_NS \
+            -e UTS_NS \
+            -e ANDROID_BINDERFS
+
+          make \
+            O=out \
+            ARCH=arm64 \
+            olddefconfig
+
+      - name: Verify Config
+        run: |
+          cd kernel
+
+          grep -E \
+          "KVM|VSOCK|BINDERFS|OVERLAY_FS" \
+          out/.config || true
+
+      - name: Build Kernel
+        run: |
+          cd kernel
+
+          make -j$(nproc) \
+            O=out \
+            ARCH=arm64 \
+            LLVM=1 \
+            LLVM_IAS=1 \
+            CC=clang \
+            KCFLAGS="-Wno-error"
+
+      - name: Collect Artifacts
+        run: |
+          mkdir upload
+
+          find kernel/out \
+            -name "Image*" \
+            -exec cp {} upload/ \;
+
+          cp kernel/out/.config upload/
+
+      - name: Upload Kernel
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android15-GKI-Microdroid
+          path: upload/*
